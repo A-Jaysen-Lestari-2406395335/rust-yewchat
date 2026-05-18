@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
-use web_sys::HtmlInputElement;
+use web_sys::{HtmlInputElement, KeyboardEvent};
 use yew::prelude::*;
-use yew_agent::{Bridge, Bridged};
+use yew_router::prelude::*;
 
-use crate::services::event_bus::EventBus;
-use crate::{services::websocket::WebsocketService, User};
+use crate::{services::websocket::WebsocketService, Route, User};
 
 pub enum Msg {
+    Connected,
     HandleMsg(String),
     SubmitMessage,
 }
@@ -40,12 +40,22 @@ struct UserProfile {
 }
 
 pub struct Chat {
+    current_user: String,
     users: Vec<UserProfile>,
     chat_input: NodeRef,
-    _producer: Box<dyn Bridge<EventBus>>,
     wss: WebsocketService,
     messages: Vec<MessageData>,
+    connected: bool,
 }
+
+impl Chat {
+    fn send_ws_message(&self, payload: WebSocketMessage) {
+        if let Err(e) = self.wss.send(&serde_json::to_string(&payload).unwrap()) {
+            log::error!("error sending websocket payload: {:?}", e);
+        }
+    }
+}
+
 impl Component for Chat {
     type Message = Msg;
     type Properties = ();
@@ -55,36 +65,42 @@ impl Component for Chat {
             .link()
             .context::<User>(Callback::noop())
             .expect("context to be set");
-        let wss = WebsocketService::new();
-        let username = user.username.borrow().clone();
 
-        let message = WebSocketMessage {
-            message_type: MsgTypes::Register,
-            data: Some(username.to_string()),
-            data_array: None,
-        };
-
-        if let Ok(_) = wss
-            .tx
-            .clone()
-            .try_send(serde_json::to_string(&message).unwrap())
-        {
-            log::debug!("message sent successfully");
-        }
+        let current_user = user.username.borrow().clone();
+        let wss = WebsocketService::new(
+            ctx.link().callback(|_| Msg::Connected),
+            ctx.link().callback(Msg::HandleMsg),
+        );
 
         Self {
+            current_user,
             users: vec![],
             messages: vec![],
             chat_input: NodeRef::default(),
             wss,
-            _producer: EventBus::bridge(ctx.link().callback(Msg::HandleMsg)),
+            connected: false,
         }
     }
 
     fn update(&mut self, _ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
+            Msg::Connected => {
+                self.connected = true;
+                if !self.current_user.trim().is_empty() {
+                    self.send_ws_message(WebSocketMessage {
+                        message_type: MsgTypes::Register,
+                        data: Some(self.current_user.clone()),
+                        data_array: None,
+                    });
+                }
+                true
+            }
             Msg::HandleMsg(s) => {
-                let msg: WebSocketMessage = serde_json::from_str(&s).unwrap();
+                let Ok(msg) = serde_json::from_str::<WebSocketMessage>(&s) else {
+                    log::debug!("unable to parse websocket payload: {}", s);
+                    return false;
+                };
+
                 match msg.message_type {
                     MsgTypes::Users => {
                         let users_from_message = msg.data_array.unwrap_or_default();
@@ -95,41 +111,41 @@ impl Component for Chat {
                                 avatar: format!(
                                     "https://avatars.dicebear.com/api/adventurer-neutral/{}.svg",
                                     u
-                                )
-                                .into(),
+                                ),
                             })
                             .collect();
-                        return true;
+                        true
                     }
                     MsgTypes::Message => {
-                        let message_data: MessageData =
-                            serde_json::from_str(&msg.data.unwrap()).unwrap();
+                        let Some(data) = msg.data else {
+                            return false;
+                        };
+
+                        let Ok(message_data) = serde_json::from_str::<MessageData>(&data) else {
+                            return false;
+                        };
+
                         self.messages.push(message_data);
-                        return true;
+                        true
                     }
-                    _ => {
-                        return false;
-                    }
+                    MsgTypes::Register => false,
                 }
             }
             Msg::SubmitMessage => {
                 let input = self.chat_input.cast::<HtmlInputElement>();
                 if let Some(input) = input {
-                    let message = WebSocketMessage {
-                        message_type: MsgTypes::Message,
-                        data: Some(input.value()),
-                        data_array: None,
-                    };
-                    if let Err(e) = self
-                        .wss
-                        .tx
-                        .clone()
-                        .try_send(serde_json::to_string(&message).unwrap())
-                    {
-                        log::debug!("error sending to channel: {:?}", e);
+                    let trimmed = input.value().trim().to_string();
+                    if trimmed.is_empty() {
+                        return false;
                     }
+
+                    self.send_ws_message(WebSocketMessage {
+                        message_type: MsgTypes::Message,
+                        data: Some(trimmed),
+                        data_array: None,
+                    });
                     input.set_value("");
-                };
+                }
                 false
             }
         }
@@ -137,66 +153,139 @@ impl Component for Chat {
 
     fn view(&self, ctx: &Context<Self>) -> Html {
         let submit = ctx.link().callback(|_| Msg::SubmitMessage);
+        let onkeydown = ctx.link().batch_callback(|event: KeyboardEvent| {
+            if event.key() == "Enter" {
+                Some(Msg::SubmitMessage)
+            } else {
+                None
+            }
+        });
 
         html! {
-            <div class="flex w-screen">
-                <div class="flex-none w-56 h-screen bg-gray-100">
-                    <div class="text-xl p-3">{"Users"}</div>
-                    {
-                        self.users.clone().iter().map(|u| {
-                            html!{
-                                <div class="flex m-3 bg-white rounded-lg p-2">
-                                    <div>
-                                        <img class="w-12 h-12 rounded-full" src={u.avatar.clone()} alt="avatar"/>
-                                    </div>
-                                    <div class="flex-grow p-3">
-                                        <div class="flex text-xs justify-between">
-                                            <div>{u.name.clone()}</div>
-                                        </div>
-                                        <div class="text-xs text-gray-400">
-                                            {"Hi there!"}
-                                        </div>
-                                    </div>
+            <div class="min-h-screen bg-slate-100 text-slate-900">
+                <div class="mx-auto flex min-h-screen max-w-6xl flex-col lg:flex-row">
+                    <aside class="w-full border-b border-slate-200 bg-white lg:w-72 lg:border-b-0 lg:border-r">
+                        <div class="border-b border-slate-200 px-6 py-5">
+                            <div class="flex items-center justify-between">
+                                <div>
+                                    <h1 class="text-xl font-semibold">{"YewChat"}</h1>
+                                    <p class="mt-1 text-sm text-slate-500">{format!("Logged in as {}", self.current_user)}</p>
                                 </div>
-                            }
-                        }).collect::<Html>()
-                    }
-                </div>
-                <div class="grow h-screen flex flex-col">
-                    <div class="w-full h-14 border-b-2 border-gray-300"><div class="text-xl p-3">{"💬 Chat!"}</div></div>
-                    <div class="w-full grow overflow-auto border-b-2 border-gray-300">
-                        {
-                            self.messages.iter().map(|m| {
-                                let user = self.users.iter().find(|u| u.name == m.from).unwrap();
-                                html!{
-                                    <div class="flex items-end w-3/6 bg-gray-100 m-8 rounded-tl-lg rounded-tr-lg rounded-br-lg ">
-                                        <img class="w-8 h-8 rounded-full m-3" src={user.avatar.clone()} alt="avatar"/>
-                                        <div class="p-3">
-                                            <div class="text-sm">
-                                                {m.from.clone()}
-                                            </div>
-                                            <div class="text-xs text-gray-500">
-                                                if m.message.ends_with(".gif") {
-                                                    <img class="mt-3" src={m.message.clone()}/>
-                                                } else {
-                                                    {m.message.clone()}
-                                                }
+                                <Link<Route> to={Route::About} classes="text-sm text-slate-500 hover:text-slate-900">
+                                    {"About"}
+                                </Link<Route>>
+                            </div>
+                        </div>
+                        <div class="px-4 py-4">
+                            <p class="px-2 pb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                {format!("Users ({})", self.users.len())}
+                            </p>
+                            {
+                                self.users.iter().map(|u| {
+                                    let is_me = u.name == self.current_user;
+                                    html! {
+                                        <div class="mb-2 flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3">
+                                            <img class="h-10 w-10 rounded-full" src={u.avatar.clone()} alt="avatar"/>
+                                            <div class="min-w-0">
+                                                <div class="truncate text-sm font-medium">{u.name.clone()}</div>
+                                                <div class="text-xs text-slate-500">
+                                                    {if is_me { "You" } else { "Online" }}
+                                                </div>
                                             </div>
                                         </div>
-                                    </div>
-                                }
-                            }).collect::<Html>()
-                        }
+                                    }
+                                }).collect::<Html>()
+                            }
+                        </div>
+                    </aside>
+                    <main class="flex min-h-[70vh] grow flex-col">
+                        <div class="border-b border-slate-200 bg-white px-6 py-5">
+                            <h2 class="text-lg font-semibold">{"Chat Room"}</h2>
+                            <p class="mt-1 text-sm text-slate-500">
+                                {if self.connected {
+                                    "Connected to the websocket server."
+                                } else {
+                                    "Connecting to the websocket server..."
+                                }}
+                            </p>
+                        </div>
+                        <div class="grow space-y-4 overflow-auto px-4 py-6 md:px-6">
+                            {
+                                if self.messages.is_empty() {
+                                    html! {
+                                        <div class="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-slate-500">
+                                            {"No messages yet. Send a message to start the conversation."}
+                                        </div>
+                                    }
+                                } else {
+                                    self.messages.iter().map(|m| {
+                                        let is_me = m.from == self.current_user;
+                                        let user = self
+                                            .users
+                                            .iter()
+                                            .find(|u| u.name == m.from)
+                                            .cloned()
+                                            .unwrap_or(UserProfile {
+                                                name: m.from.clone(),
+                                                avatar: format!(
+                                                    "https://avatars.dicebear.com/api/adventurer-neutral/{}.svg",
+                                                    m.from
+                                                ),
+                                            });
 
-                    </div>
-                    <div class="w-full h-14 flex px-3 items-center">
-                        <input ref={self.chat_input.clone()} type="text" placeholder="Message" class="block w-full py-2 pl-4 mx-3 bg-gray-100 rounded-full outline-none focus:text-gray-700" name="message" required=true />
-                        <button onclick={submit} class="p-3 shadow-sm bg-blue-600 w-10 h-10 rounded-full flex justify-center items-center color-white">
-                            <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" class="fill-white">
-                                <path d="M0 0h24v24H0z" fill="none"></path><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"></path>
-                            </svg>
-                        </button>
-                    </div>
+                                        html! {
+                                            <div class={classes!("flex", "gap-3", if is_me { Some("justify-end") } else { None })}>
+                                                if !is_me {
+                                                    <img class="mt-1 h-9 w-9 rounded-full" src={user.avatar.clone()} alt="avatar"/>
+                                                }
+                                                <div class={classes!(
+                                                    "max-w-xl",
+                                                    "rounded-2xl",
+                                                    "px-4",
+                                                    "py-3",
+                                                    "shadow-sm",
+                                                    if is_me {
+                                                        "bg-slate-900 text-white"
+                                                    } else {
+                                                        "border border-slate-200 bg-white text-slate-900"
+                                                    }
+                                                )}>
+                                                    <div class="mb-1 text-xs font-semibold uppercase tracking-wide opacity-70">
+                                                        {m.from.clone()}
+                                                    </div>
+                                                    <div class="text-sm leading-6">
+                                                        {
+                                                            if m.message.ends_with(".gif") {
+                                                                html! { <img class="rounded-xl" src={m.message.clone()} alt="gif message"/> }
+                                                            } else {
+                                                                html! { {m.message.clone()} }
+                                                            }
+                                                        }
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        }
+                                    }).collect::<Html>()
+                                }
+                            }
+                        </div>
+                        <div class="border-t border-slate-200 bg-white px-4 py-4 md:px-6">
+                            <div class="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-2">
+                                <input
+                                    ref={self.chat_input.clone()}
+                                    type="text"
+                                    placeholder="Write a message"
+                                    class="block w-full bg-transparent px-3 py-2 text-sm outline-none"
+                                    name="message"
+                                    required=true
+                                    {onkeydown}
+                                />
+                                <button onclick={submit} class="rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white">
+                                    {"Send"}
+                                </button>
+                            </div>
+                        </div>
+                    </main>
                 </div>
             </div>
         }

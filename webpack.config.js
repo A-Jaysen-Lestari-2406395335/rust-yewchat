@@ -8,6 +8,7 @@ module.exports = {
     mode: 'production',
     devServer: {
         port: 8000,
+        historyApiFallback: true,
     },
     entry: './bootstrap.js',
     output: {
@@ -21,7 +22,7 @@ module.exports = {
         }),
         new WasmPackPlugin({
             crateDirectory: '.',
-            extraArgs: '-- --features wee_alloc',
+            extraArgs: '--target web -- --features wee_alloc',
             outName: 'yewchat',
         }),
     ],

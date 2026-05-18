@@ -11,6 +11,7 @@ use yew::functional::*;
 use yew::prelude::*;
 use yew_router::prelude::*;
 
+use components::about::About;
 use components::chat::Chat;
 use components::login::Login;
 
@@ -28,6 +29,8 @@ pub enum Route {
     Login,
     #[at("/chat")]
     Chat,
+    #[at("/about")]
+    About,
     #[not_found]
     #[at("/404")]
     NotFound,
@@ -63,7 +66,26 @@ fn switch(selected_route: &Route) -> Html {
     match selected_route {
         Route::Login => html! {<Login />},
         Route::Chat => html! {<Chat/>},
-        Route::NotFound => html! {<h1>{"404 baby"}</h1>},
+        Route::About => html! {<About />},
+        Route::NotFound => html! {
+            <div class="min-h-screen w-full bg-slate-950 text-amber-50 flex items-center justify-center px-6">
+                <div class="max-w-xl rounded-[2rem] border border-white/10 bg-white/5 p-10 text-center shadow-2xl backdrop-blur">
+                    <p class="text-sm uppercase tracking-[0.4em] text-amber-300">{"404"}</p>
+                    <h1 class="mt-4 text-4xl font-black uppercase tracking-tight">{"Signal lost."}</h1>
+                    <p class="mt-4 text-base text-slate-200">
+                        {"The route you requested is not available in this chat universe."}
+                    </p>
+                    <div class="mt-8 flex justify-center gap-4">
+                        <Link<Route> to={Route::Login} classes="rounded-full bg-amber-300 px-5 py-3 font-bold text-slate-950 transition hover:-translate-y-0.5">
+                            {"Back to Login"}
+                        </Link<Route>>
+                        <Link<Route> to={Route::About} classes="rounded-full border border-white/20 px-5 py-3 font-bold text-white transition hover:bg-white/10">
+                            {"Open About"}
+                        </Link<Route>>
+                    </div>
+                </div>
+            </div>
+        },
     }
 }
 
